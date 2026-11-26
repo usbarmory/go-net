@@ -131,12 +131,12 @@ type Net struct {
 	tx *virtio.VirtualQueue
 }
 
-func (hw *Net) initQueue(index int, flags uint16) (queue *virtio.VirtualQueue) {
+func (hw *Net) initQueue(index int, flags uint16) (queue *virtio.VirtualQueue, err error) {
 	size := hw.Transport.MaxQueueSize(index)
 	length := uint16(hw.HeaderLength) + header.EthernetMaximumSize + hw.MTU
 
 	queue = &virtio.VirtualQueue{}
-	queue.Init(size, int(length), flags)
+	err = queue.Init(size, int(length), flags)
 
 	hw.Transport.SetQueueSize(index, size)
 
@@ -170,8 +170,13 @@ func (hw *Net) Init() (err error) {
 		hw.HeaderLength = headerLength
 	}
 
-	hw.rx = hw.initQueue(ReceiveQueue, virtio.Write)
-	hw.tx = hw.initQueue(TransmitQueue, 0)
+	if hw.rx, err = hw.initQueue(ReceiveQueue, virtio.Write); err != nil {
+		return
+	}
+
+	if hw.tx, err = hw.initQueue(TransmitQueue, 0); err != nil {
+		return
+	}
 
 	return
 }
