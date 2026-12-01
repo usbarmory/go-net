@@ -27,7 +27,6 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/icmp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
-	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 var (
@@ -172,26 +171,7 @@ func (g *GVisorStack) EnableLoopback() error {
 
 // EnableICMP implements [Stack].
 func (g *GVisorStack) EnableICMP() error {
-	var wq waiter.Queue
-
-	ep, err := g.Stack.NewEndpoint(icmp.ProtocolNumber4, ipv4.ProtocolNumber, &wq)
-
-	if err != nil {
-		return fmt.Errorf("endpoint error (icmp): %v", err)
-	}
-
-	addr, tcpErr := g.Stack.GetMainNICAddress(g.NICID, ipv4.ProtocolNumber)
-
-	if tcpErr != nil {
-		return fmt.Errorf("couldn't get NIC IP address: %v", tcpErr)
-	}
-
-	fullAddr := tcpip.FullAddress{Addr: addr.Address, Port: 0, NIC: g.NICID}
-
-	if err := ep.Bind(fullAddr); err != nil {
-		return fmt.Errorf("bind error (icmp endpoint): %s", err)
-	}
-
+	// gVisor replies to ICMP echo requests by itself
 	return nil
 }
 
