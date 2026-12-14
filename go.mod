@@ -3,7 +3,7 @@ module github.com/usbarmory/go-net
 go 1.27.4
 
 require (
-	github.com/soypat/lneto v0.3.2
+	github.com/soypat/lneto v0.4.0
 	github.com/usbarmory/tamago v1.27.5-0.20261126155245-e0eaf1047f13
 	gvisor.dev/gvisor v0.0.0-20261123062844-83df8eae069e
 )

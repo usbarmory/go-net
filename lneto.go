@@ -149,7 +149,7 @@ type LnetoStack struct {
 	tcpQueueSize     int
 	stack            xnet.StackAsync
 	gostack          xnet.StackGo
-	_writenotify     func(buf []byte)
+	_writenotify     atomic.Pointer[func(buf []byte)]
 	goroutineID      atomic.Uint32
 	dhcpActive       atomic.Bool
 }
@@ -202,7 +202,6 @@ func (ls *LnetoStack) Configure(mac net.HardwareAddr, ip netip.Prefix, gw netip.
 			RxBufSize:          ls.tcpBufSize,
 			EstablishedTimeout: 4 * time.Second,
 			ClosingTimeout:     2 * time.Second,
-			NanoTime:           nil,
 			NewBackoff:         ls.tcpbackoff,
 		},
 	})
@@ -246,13 +245,13 @@ func (ls *LnetoStack) Socket(ctx context.Context, network string, family, sotype
 
 // SetWriteNotify registers a callback invoked when outbound data is ready.
 func (ls *LnetoStack) SetWriteNotify(cb func(buf []byte)) {
-	ls._writenotify = cb
+	ls._writenotify.Store(&cb)
 }
 
 func (ls *LnetoStack) tryWriteNotify(gid uint32, buf []byte) {
-	wn := ls._writenotify
-	if wn != nil && ls.goroutineID.Load() == gid {
-		wn(buf)
+	wn := ls._writenotify.Load()
+	if wn != nil && *wn != nil && ls.goroutineID.Load() == gid {
+		(*wn)(buf)
 	}
 }
 
@@ -277,8 +276,7 @@ func (ls *LnetoStack) RecvInboundPacket(buf []byte) error {
 }
 
 func (ls *LnetoStack) resolveSetGateway(gw netip.Addr) (err error) {
-	blocking := ls.stack.StackRetrying(ls.backoff)
-	hw, err := blocking.DoResolveHardwareAddress6(gw, 4*time.Second, 3)
+	hw, err := ls.resolveHardwareAddress(gw, 4*time.Second, 3)
 
 	if err != nil {
 		fmt.Printf("failed to resolve gateway hardware address for %s: %v\n", gw.String(), err)
@@ -287,6 +285,34 @@ func (ls *LnetoStack) resolveSetGateway(gw netip.Addr) (err error) {
 
 	ls.stack.SetGatewayHardwareAddr(hw)
 	return nil
+}
+
+// resolveHardwareAddress resolves an IPv4 address through ARP, it replaces
+// xnet DoResolveHardwareAddress6 which accesses the ARP cache without locking.
+func (ls *LnetoStack) resolveHardwareAddress(ip netip.Addr, timeout time.Duration, retries int) (hw [6]byte, err error) {
+	for range retries {
+		if err = ls.stack.StartResolveHardwareAddress6(ip); err != nil {
+			return
+		}
+
+		var backoffs uint
+
+		for deadline := time.Now().Add(timeout); time.Now().Before(deadline); backoffs++ {
+			if hw, err = ls.stack.ResultResolveHardwareAddress6(ip); err == nil {
+				break
+			}
+
+			ls.backoff.Do(backoffs)
+		}
+
+		ls.stack.DiscardResolveHardwareAddress6(ip)
+
+		if err == nil {
+			return
+		}
+	}
+
+	return hw, fmt.Errorf("could not resolve %v hardware address, %w", ip, err)
 }
 
 // lifetimeGoroutine drives the write-notify callback on a fixed cadence. The

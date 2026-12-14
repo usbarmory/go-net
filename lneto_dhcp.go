@@ -13,7 +13,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/soypat/lneto"
 	"github.com/soypat/lneto/x/xnet"
 )
 
@@ -24,13 +23,10 @@ var _ DHCPStack = (*LnetoStack)(nil)
 const (
 	// lnetoDHCPAttempt is the timeout of each DISCOVER/REQUEST exchange.
 	lnetoDHCPAttempt = 4 * time.Second
+
 	// lnetoDHCPMaxInterval caps the exponential interval between
 	// exchanges (RFC 2131, 4.1).
 	lnetoDHCPMaxInterval = 64 * time.Second
-	// lnetoDHCPPoll is the polling interval of blocking lneto operations,
-	// xnet caps those to 1000 polls so it must exceed 1/1000 of the
-	// operation timeout.
-	lnetoDHCPPoll = 5 * time.Millisecond
 
 	// lnetoARPTimeout and lnetoARPRetries control gateway resolution.
 	lnetoARPTimeout = 2 * time.Second
@@ -50,15 +46,8 @@ var lnetoBroadcastMAC = [6]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 // subnet, DNS server and gateway are replaced with the leased ones.
 //
 // While the initial lease is being acquired, any existing (e.g. static)
-// address is cleared during each exchange (see [LnetoStack.dhcpAcquire]).
-//
-// The lneto client does not implement the RENEWING and REBINDING states,
-// therefore the lease is renewed by a new exchange (requesting the leased
-// address) from the renewal time onwards, until the context is done or the
-// lease expires, at which point the leased address is removed (and, on
-// expiration, a new lease is acquired).
-//
-// Only one DHCP client can run on the stack at a time.
+// address is cleared during each exchange. Only one DHCP client can run on the
+// stack at a time.
 func (ls *LnetoStack) DHCP(ctx context.Context, cfg *DHCPConfig) (lease *DHCPLease, err error) {
 	if ls.stack.HardwareAddr() == [6]byte{} {
 		return nil, errors.New("stack not configured")
@@ -77,7 +66,7 @@ func (ls *LnetoStack) DHCP(ctx context.Context, cfg *DHCPConfig) (lease *DHCPLea
 		return
 	}
 
-	if err = ls.applyLease(ctx, lease); err != nil {
+	if err = ls.applyLease(lease); err != nil {
 		ls.dhcpActive.Store(false)
 		return nil, err
 	}
@@ -145,7 +134,7 @@ func (ls *LnetoStack) dhcpMaintain(ctx context.Context, cfg *DHCPConfig, lease *
 			return
 		}
 
-		if err = ls.applyLease(ctx, renewed); err != nil {
+		if err = ls.applyLease(renewed); err != nil {
 			log.Printf("dhcp: could not apply lease %v, %v", renewed.Address, err)
 		}
 
@@ -160,27 +149,8 @@ func (ls *LnetoStack) dhcpMaintain(ctx context.Context, cfg *DHCPConfig, lease *
 	}
 }
 
-func dhcpPoll(ctx context.Context) lneto.BackoffStrategy {
-	timer := time.NewTimer(lnetoDHCPPoll)
-	timer.Stop()
-
-	return func(uint) time.Duration {
-		if ctx.Err() == nil {
-			timer.Reset(lnetoDHCPPoll)
-
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-			case <-timer.C:
-			}
-		}
-
-		return lneto.BackoffFlagNop
-	}
-}
-
 func (ls *LnetoStack) dhcpAcquire(ctx context.Context, reqAddr [4]byte, until time.Time, initial bool) (lease *DHCPLease, err error) {
-	blocking := ls.stack.StackBlocking(dhcpPoll(ctx))
+	blocking := ls.stack.StackBlocking(ls.backoff)
 	interval := lnetoDHCPAttempt
 
 	for {
@@ -189,7 +159,7 @@ func (ls *LnetoStack) dhcpAcquire(ctx context.Context, reqAddr [4]byte, until ti
 		}
 
 		start := time.Now()
-		res, err := ls.dhcpExchange(blocking, reqAddr, initial)
+		res, err := ls.dhcpExchange(ctx, blocking, reqAddr, initial)
 
 		if err = errors.Join(ctx.Err(), err); err == nil {
 			return lnetoLease(res), nil
@@ -213,7 +183,16 @@ func (ls *LnetoStack) dhcpAcquire(ctx context.Context, reqAddr [4]byte, until ti
 	}
 }
 
-func (ls *LnetoStack) dhcpExchange(blocking xnet.StackBlocking, reqAddr [4]byte, initial bool) (*xnet.DHCPResults, error) {
+func (ls *LnetoStack) dhcpExchange(ctx context.Context, blocking xnet.StackBlocking, reqAddr [4]byte, initial bool) (*xnet.DHCPResults, error) {
+	timeout := lnetoDHCPAttempt
+
+	// xnet blocking calls do not support contexts
+	if deadline, ok := ctx.Deadline(); ok {
+		if timeout = min(timeout, time.Until(deadline)); timeout <= 0 {
+			return nil, context.DeadlineExceeded
+		}
+	}
+
 	if addr := ls.stack.Addr4(); initial && addr != [4]byte{} {
 		ls.stack.SetAddr4([4]byte{})
 		defer ls.stack.SetAddr4(addr)
@@ -228,10 +207,10 @@ func (ls *LnetoStack) dhcpExchange(blocking xnet.StackBlocking, reqAddr [4]byte,
 		defer ls.stack.SetGatewayHardwareAddr(gw)
 	}
 
-	return blocking.DoDHCPv4(reqAddr, lnetoDHCPAttempt)
+	return blocking.DoDHCPv4(reqAddr, timeout)
 }
 
-func (ls *LnetoStack) applyLease(ctx context.Context, lease *DHCPLease) (err error) {
+func (ls *LnetoStack) applyLease(lease *DHCPLease) (err error) {
 	res := &xnet.DHCPResults{
 		AssignedAddr4: lease.Address.Addr().As4(),
 		Subnet:        lease.Address,
@@ -248,9 +227,7 @@ func (ls *LnetoStack) applyLease(ctx context.Context, lease *DHCPLease) (err err
 	}
 
 	// gateway resolution failures are not fatal as they might be transient
-	retrying := ls.stack.StackRetrying(dhcpPoll(ctx))
-
-	if hw, err := retrying.DoResolveHardwareAddress6(lease.Gateway, lnetoARPTimeout, lnetoARPRetries); err != nil {
+	if hw, err := ls.resolveHardwareAddress(lease.Gateway, lnetoARPTimeout, lnetoARPRetries); err != nil {
 		log.Printf("dhcp: could not resolve gateway %v, %v", lease.Gateway, err)
 	} else {
 		ls.stack.SetGatewayHardwareAddr(hw)

@@ -25,8 +25,10 @@ var _ DHCPStack = (*GVisorStack)(nil)
 const (
 	// dhcpAcquisition is the timeout of each acquisition attempt.
 	dhcpAcquisition = 60 * time.Second
+
 	// dhcpBackoff is the delay between failed acquisition attempts.
 	dhcpBackoff = 1 * time.Second
+
 	// dhcpRetransmission is the initial retransmission timeout, doubled up
 	// to 64 seconds (RFC 2131, 4.1).
 	dhcpRetransmission = 4 * time.Second
