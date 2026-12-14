@@ -52,6 +52,23 @@ _ = iface.Init(nic, "10.0.0.1/24", "", "10.0.0.2")
 net.SocketFunc = iface.Stack.Socket
 ```
 
+DHCP address configuration:
+
+```go
+iface := gnet.Interface{
+	Stack:         NewGVisorStack(1),
+	NetworkDevice: nic,
+}
+
+// initialize MAC only, leaving the stack unaddressed
+_ = iface.Init("", "", "")
+
+// packet reception must be running for the exchange
+go iface.Start(ctx)
+
+lease, err := iface.DHCP(ctx, &gnet.DHCPConfig{Hostname: "tamago"})
+```
+
 See the following projects for full integration examples of each supported network device:
 
 * i.MX ENET/USB: [tamago-example](https://github.com/usbarmory/tamago-example/tree/master/network) (`mx6ullevk`, `imx8mpevk`, `usbarmory` targets)

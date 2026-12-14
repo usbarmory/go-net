@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"time"
 )
 
 const (
@@ -64,6 +65,50 @@ type Stack interface {
 	RecvInboundPacket(buf []byte) error
 }
 
+// DHCPConfig represents optional DHCPv4 client parameters.
+type DHCPConfig struct {
+	// Hostname is sent to the server as Host Name option (12).
+	Hostname string
+	// ClientID is sent to the server as Client Identifier option (61).
+	ClientID string
+	// OnLease is an optional function invoked on every lease acquisition,
+	// renewal included, and with a nil lease when the lease is lost (on
+	// expiration or termination).
+	OnLease func(lease *DHCPLease)
+}
+
+// DHCPLease represents the network configuration obtained from a DHCPv4
+// server.
+type DHCPLease struct {
+	// Address is the leased IPv4 address and subnet.
+	Address netip.Prefix
+	// Gateway is the default router, it may be invalid.
+	Gateway netip.Addr
+	// DNS lists the DNS servers, if any.
+	DNS []netip.Addr
+	// Server is the address of the DHCP server which granted the lease.
+	Server netip.Addr
+
+	// LeaseTime is the address lease duration.
+	LeaseTime time.Duration
+	// RenewalTime is the duration (T1) after which the lease should be
+	// renewed.
+	RenewalTime time.Duration
+	// RebindingTime is the duration (T2) after which the lease should be
+	// rebound.
+	RebindingTime time.Duration
+}
+
+// DHCPStack is implemented by [Stack] implementations which support IPv4
+// address configuration through DHCP.
+type DHCPStack interface {
+	// DHCP obtains an IPv4 lease, configures the stack with it and returns
+	// it, the argument configuration is optional. The lease is renewed in
+	// the background until the context is done, at which point the leased
+	// address is removed.
+	DHCP(ctx context.Context, cfg *DHCPConfig) (*DHCPLease, error)
+}
+
 // Interface bridges a [Stack] and a [NetworkDevice], driving packet I/O
 // between them.
 type Interface struct {
@@ -89,13 +134,17 @@ type Interface struct {
 //
 // The gateway may or may not be provided, an empty MAC will result in a random
 // [Stack.HardwareAddress].
+//
+// An empty CIDR address leaves the [Stack] unaddressed, for later
+// configuration through [Interface.DHCP].
 func (iface *Interface) Init(addr string, mac string, gateway string) (err error) {
 	var laddr net.HardwareAddr
+	var pfx netip.Prefix
 
-	pfx, err := netip.ParsePrefix(addr)
-
-	if err != nil {
-		return err
+	if len(addr) > 0 {
+		if pfx, err = netip.ParsePrefix(addr); err != nil {
+			return err
+		}
 	}
 
 	if len(mac) == 0 {
@@ -125,6 +174,27 @@ func (iface *Interface) Init(addr string, mac string, gateway string) (err error
 	}
 
 	return
+}
+
+// DHCP obtains an IPv4 address lease through DHCP and configures the [Stack]
+// with it, the [Stack] must implement [DHCPStack].
+//
+// Packet reception must be running (see [Interface.Start]) for the exchange
+// to complete. The function returns the first lease, retrying until one is
+// obtained or the context is done.
+//
+// The lease is renewed in the background for as long as the context is not
+// done, [DHCPConfig.OnLease] can be used to track lease changes. The context
+// must therefore outlive the use of the leased address, which is removed once
+// the context is done.
+func (iface *Interface) DHCP(ctx context.Context, cfg *DHCPConfig) (*DHCPLease, error) {
+	s, ok := iface.Stack.(DHCPStack)
+
+	if !ok {
+		return nil, errors.New("stack does not support DHCP")
+	}
+
+	return s.DHCP(ctx, cfg)
 }
 
 // Start begins processing of incoming packets, the function receives packets

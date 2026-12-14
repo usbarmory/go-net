@@ -86,6 +86,19 @@ func (g *GVisorStack) Configure(mac net.HardwareAddr, ip netip.Prefix, gw netip.
 		return fmt.Errorf("%v", err)
 	}
 
+	// an invalid prefix leaves the NIC unaddressed (e.g. for DHCP)
+	if !ip.IsValid() {
+		return nil
+	}
+
+	return g.setAddress(ip, gw)
+}
+
+func (g *GVisorStack) setAddress(ip netip.Prefix, gw netip.Addr) (err error) {
+	if !ip.Addr().Is4() {
+		return errors.New("only IPv4 addresses are supported")
+	}
+
 	addr := tcpip.AddressWithPrefix{
 		Address:   tcpip.AddrFromSlice(ip.Addr().AsSlice()),
 		PrefixLen: ip.Bits(),
@@ -96,11 +109,38 @@ func (g *GVisorStack) Configure(mac net.HardwareAddr, ip netip.Prefix, gw netip.
 		AddressWithPrefix: addr,
 	}
 
-	if err := g.Stack.AddProtocolAddress(g.NICID, protocolAddr, stack.AddressProperties{}); err != nil {
-		return fmt.Errorf("%v", err)
+	var present bool
+
+	for _, pa := range g.Stack.AllAddresses()[g.NICID] {
+		// preserve the internal broadcast endpoint
+		if pa.Protocol != ipv4.ProtocolNumber || pa.AddressWithPrefix.Address == header.IPv4Broadcast {
+			continue
+		}
+
+		// preserve an identical address, along with its connections
+		if pa.AddressWithPrefix == addr {
+			present = true
+			continue
+		}
+
+		g.Stack.RemoveAddress(g.NICID, pa.AddressWithPrefix.Address)
 	}
 
-	rt := g.Stack.GetRouteTable()
+	if !present {
+		if err := g.Stack.AddProtocolAddress(g.NICID, protocolAddr, stack.AddressProperties{}); err != nil {
+			return fmt.Errorf("%v", err)
+		}
+	}
+
+	// preserve routes of other NICs (e.g. loopback) and their precedence
+	var rt []tcpip.Route
+
+	for _, r := range g.Stack.GetRouteTable() {
+		if r.NIC != g.NICID {
+			rt = append(rt, r)
+		}
+	}
+
 	rt = append(rt, tcpip.Route{
 		Destination: protocolAddr.AddressWithPrefix.Subnet(),
 		NIC:         g.NICID,
@@ -108,8 +148,8 @@ func (g *GVisorStack) Configure(mac net.HardwareAddr, ip netip.Prefix, gw netip.
 
 	var gwaddr tcpip.Address
 
-	if gw.IsValid() {
-		gwaddr = tcpip.AddrFromSlice(net.ParseIP(gw.String())).To4()
+	if gw.Is4() {
+		gwaddr = tcpip.AddrFrom4(gw.As4())
 	}
 
 	rt = append(rt, tcpip.Route{
