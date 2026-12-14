@@ -67,9 +67,11 @@ type Stack interface {
 
 // DHCPConfig represents optional DHCPv4 client parameters.
 type DHCPConfig struct {
-	// Hostname is sent to the server as Host Name option (12).
+	// Hostname is sent to the server as Host Name option (12), not
+	// supported by [LnetoStack] (see [LnetoConfig.Hostname]).
 	Hostname string
-	// ClientID is sent to the server as Client Identifier option (61).
+	// ClientID is sent to the server as Client Identifier option (61), not
+	// supported by [LnetoStack].
 	ClientID string
 	// OnLease is an optional function invoked on every lease acquisition,
 	// renewal included, and with a nil lease when the lease is lost (on

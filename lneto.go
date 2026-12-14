@@ -151,6 +151,7 @@ type LnetoStack struct {
 	gostack          xnet.StackGo
 	_writenotify     func(buf []byte)
 	goroutineID      atomic.Uint32
+	dhcpActive       atomic.Bool
 }
 
 // Configure sets the MAC address, IP prefix and gateway.
@@ -171,6 +172,8 @@ func (ls *LnetoStack) Configure(mac net.HardwareAddr, ip netip.Prefix, gw netip.
 		HardwareAddress:   [6]byte(mac),
 		MTU:               uint16(MTU),
 		ICMPQueueLimit:    32,
+		// required for DHCP replies once an address is assigned
+		AcceptIPv4Broadcast: true,
 	}
 
 	if ip.Addr().Is4() {
