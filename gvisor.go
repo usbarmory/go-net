@@ -371,5 +371,12 @@ func gvisorFullAddr(a string) (tcpip.FullAddress, error) {
 	}
 
 	addr := net.ParseIP(host)
+
+	// gVisor binds to every local address when Addr is empty, while an
+	// all-zeros address is rejected as not local (ErrBadLocalAddress).
+	if addr.IsUnspecified() {
+		return tcpip.FullAddress{Port: uint16(p)}, nil
+	}
+
 	return tcpip.FullAddress{Addr: tcpip.AddrFromSlice(addr.To4()), Port: uint16(p)}, nil
 }
